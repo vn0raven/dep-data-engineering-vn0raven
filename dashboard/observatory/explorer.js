@@ -45,10 +45,11 @@ initialize=async function() {
     const source=byId('filters').elements.source.value, rows=demoRoutes.filter(r=>!source||r.source===source);
     configureSelect('mode',rows.map(r=>r.mode),'All source modes');configureSelect('classification',rows.map(r=>r.classification),'All source classifications');configureSelect('geography',rows.flatMap(r=>r.geography),'All source geographic labels');
   };
-  const layerMap=[['toggle-layer-routes','routes'],['toggle-layer-roads','roads'],['toggle-layer-barangays','barangays']];
+  const layerMap=[['toggle-layer-street','street'],['toggle-layer-routes','routes'],['toggle-layer-roads','roads'],['toggle-layer-barangays','barangays']];
   for(const [btnId,key] of layerMap){
     const btn=byId(btnId);
     if(btn){
+      btn.hidden=false;
       btn.setAttribute('aria-pressed',String(state.layers[key]));
       btn.onclick=()=>{
         state.layers[key]=!state.layers[key];

@@ -28,7 +28,7 @@ const demoFeatures = fixtures.filter(entry => entry[4]).map(([id, , , , coordina
 
 const byId = id => document.getElementById(id);
 const state = {routes: [], features: [], roads: [], barangays: [], areas: [], selected: null, selectedLine: null, selectedRoad: null,
-  layers: {routes: true, roads: true, barangays: true},
+  layers: {street: !local, routes: true, roads: true, barangays: true},
   bounds: null, case: null, extent: null, routeCount: 30, caseCount: 20, active: null,
   filters: {}, generation: 0, areaGeneration: 0, selection: 0, caseSelection: 0};
 
@@ -174,6 +174,50 @@ function overview(features) {
   return features.length ? bounds : null;
 }
 
+// Street tiles and public overlays share Web Mercator coordinates, expressed in degrees.
+const degrees = 180 / Math.PI;
+function streetY(latitude) {
+  return Math.asinh(Math.tan(Math.max(-85.05112878, Math.min(85.05112878, latitude)) / degrees)) * degrees;
+}
+
+function paintStreetTiles(mx, my, width, height, scale) {
+  const layer = byId("street-tiles");
+  const zoom = Math.max(0, Math.min(19, Math.round(Math.log2(scale * 360 / 256))));
+  const count = 2 ** zoom, span = 360 / count;
+  const west = mx - width / (2 * scale), north = my + height / (2 * scale);
+  const east = west + width / scale, south = north - height / scale;
+  const firstX = Math.floor((west + 180) / span), lastX = Math.ceil((east + 180) / span) - 1;
+  const firstY = Math.max(0, Math.floor((180 - north) / span));
+  const lastY = Math.min(count - 1, Math.ceil((180 - south) / span) - 1);
+  const previous = new Map(Array.from(layer.children, tile => [tile.dataset.tile, tile]));
+  const size = span * scale;
+  for (let y = firstY; y <= lastY; y++) {
+    for (let x = firstX; x <= lastX; x++) {
+      const key = zoom + "/" + x + "/" + y;
+      let tile = previous.get(key);
+      if (tile) {
+        previous.delete(key);
+      } else {
+        tile = document.createElement("img");
+        tile.alt = "";
+        tile.onerror = () => { tile.hidden = true; };
+        tile.dataset.tile = key;
+        const wrappedX = ((x % count) + count) % count;
+        tile.src = "https://tile.openstreetmap.org/" + zoom + "/" + wrappedX + "/" + y + ".png";
+        layer.append(tile);
+      }
+      const left = (x * span - 180 - west) * scale;
+      const top = (north - 180 + y * span) * scale;
+      // Share rounded edges between adjacent tiles to avoid hairline gaps.
+      tile.style.left = Math.round(left) + "px";
+      tile.style.top = Math.round(top) + "px";
+      tile.style.width = Math.round(left + size) - Math.round(left) + "px";
+      tile.style.height = Math.round(top + size) - Math.round(top) + "px";
+    }
+  }
+  for (const tile of previous.values()) tile.remove();
+}
+
 function paint() {
   const canvas = byId("map"), context = canvas.getContext("2d");
   const width = canvas.clientWidth, height = canvas.clientHeight;
@@ -182,32 +226,40 @@ function paint() {
   context.scale(pixelRatio, pixelRatio);
   context.font = "12px system-ui";
   context.fillStyle = "#496173";
-  const hasVisibleContent = (state.layers.routes && state.features.length) ||
+  const street = state.layers.street;
+  byId("street-credit").hidden = !street || !state.extent;
+  if (!street) byId("street-tiles").replaceChildren();
+  const hasVisibleContent = street || (state.layers.routes && state.features.length) ||
     (state.layers.roads && state.roads.length) ||
     (state.layers.barangays && state.barangays.length);
-  if (!state.extent || !hasVisibleContent) {
+  if (!state.extent || !hasVisibleContent || width <= 60 || height <= 56) {
     context.fillText("No documented lines or map layers match these filters.", 18, 28);
     state.active = null; byId("scale").textContent = "";
     return;
   }
   const [west, south, east, north] = state.extent;
-  const correction = Math.cos((north + south) * Math.PI / 360);
-  const scale = Math.min((width - 60) / (Math.max(east - west, .001) * correction),
-                         (height - 56) / Math.max(north - south, .001));
-  const mx = (west + east) / 2, my = (south + north) / 2;
-  const project = ([lon, lat]) => [width / 2 + (lon - mx) * scale * correction, height / 2 - (lat - my) * scale];
-  const inverse = (x, y) => [mx + (x - width / 2) / (scale * correction), my - (y - height / 2) / scale];
-  state.active = {project, inverse};
+  const mx = (west + east) / 2, latitude = (south + north) / 2;
+  const correction = Math.cos(latitude / degrees);
+  const mapY = local ? lat => lat : streetY;
+  const latitudeAt = local ? y => y : y => Math.atan(Math.sinh(y / degrees)) * degrees;
+  const longitudeFactor = local ? correction : 1;
+  const scale = Math.min((width - 60) / (Math.max(east - west, .001) * longitudeFactor),
+                         (height - 56) / Math.max(mapY(north) - mapY(south), .001));
+  const my = (mapY(north) + mapY(south)) / 2;
+  const project = ([lon, lat]) => [width / 2 + (lon - mx) * scale * longitudeFactor, height / 2 - (mapY(lat) - my) * scale];
+  const inverse = (x, y) => [mx + (x - width / 2) / (scale * longitudeFactor), latitudeAt(my - (y - height / 2) / scale)];
+  const kmPer100px = 100 / scale * 111.2 * (local ? 1 : correction);
+  state.active = {project, inverse, kmPer100px};
   const [viewW, viewN] = inverse(0, 0), [viewE, viewS] = inverse(width, height);
-  const kmPer100px = 100 / scale * 111.2;
 
-  if (state.layers.roads || state.layers.barangays) {
+  if (street) paintStreetTiles(mx, my, width, height, scale);
+  if (!street && (state.layers.roads || state.layers.barangays)) {
     context.fillStyle = "#eef2f5";
     context.fillRect(0, 0, width, height);
   }
   context.strokeStyle = "#dae4e8";
   context.lineWidth = 1;
-  for (let n = 1; n < 5; n++) {
+  for (let n = 1; !street && n < 5; n++) {
     context.beginPath();
     context.moveTo(n * width / 5, 0); context.lineTo(n * width / 5, height);
     context.moveTo(0, n * height / 5); context.lineTo(width, n * height / 5);
@@ -539,13 +591,9 @@ function formAction(id, action) {
 }
 
 function nearestRoad(point, maxDist) {
-  if (!state.layers.roads || !state.roads.length || !state.extent) return null;
-  const [west, south, east, north] = state.extent;
-  const canvas = byId("map");
-  const correction = Math.cos((north + south) * Math.PI / 360);
-  const scale = Math.min((canvas.clientWidth - 60) / (Math.max(east - west, .001) * correction),
-                         (canvas.clientHeight - 56) / Math.max(north - south, .001));
-  const kmPer100px = 100 / scale * 111.2;
+  if (!state.layers.roads || !state.roads.length || !state.active) return null;
+  const [west, , east] = state.extent;
+  const {kmPer100px} = state.active;
   const [lon, lat] = state.active.inverse(point[0], point[1]);
   const pad = Math.max((east - west) * 0.03, 0.002);
   let chosen = null, best = maxDist;
